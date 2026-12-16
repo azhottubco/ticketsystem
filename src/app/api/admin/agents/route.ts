@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { auth } from '@/auth'
+import { checkAdmin } from '@/lib/check-admin'
 import { prisma } from '@/lib/prisma'
 import { hashAgentKey } from '@/lib/ticket-access'
 
@@ -12,19 +12,6 @@ const createSchema = z.strictObject({
   internalNotes: z.boolean().default(false),
 })
 const idSchema = z.strictObject({ userId: z.string().min(1) })
-
-async function checkAdmin(request: Request) {
-  const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const admin = await prisma.user.findUnique({
-    where: { id: session.user.id, role: 'admin', mustChangePassword: false },
-    select: { id: true },
-  })
-  if (!admin) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
-    return NextResponse.json({ error: 'Expected JSON' }, { status: 415 })
-  }
-}
 
 function issueKey() {
   const key = 'tsk_' + randomBytes(32).toString('base64url')
@@ -73,8 +60,11 @@ export async function DELETE(request: Request) {
   if (denied) return denied
   const input = idSchema.safeParse(await request.json().catch(() => null))
   if (!input.success) return NextResponse.json({ error: 'Invalid agent' }, { status: 400 })
-  await prisma.aiAgent.updateMany({
-    where: { ...input.data, revokedAt: null }, data: { keyHash: null, revokedAt: new Date() },
-  })
+  await prisma.$transaction([
+    prisma.aiAgent.updateMany({
+      where: { ...input.data, revokedAt: null }, data: { keyHash: null, revokedAt: new Date() },
+    }),
+    prisma.agentWebhook.deleteMany({ where: { agentId: input.data.userId } }),
+  ])
   return new NextResponse(null, { status: 204 })
 }

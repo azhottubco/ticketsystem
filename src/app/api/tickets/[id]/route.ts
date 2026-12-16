@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
+import { withWebhooks } from '@/lib/webhooks'
+import type { WebhookEvent } from '@/lib/webhook-events'
 import { ticketAccess } from '@/lib/ticket-access'
 import { Prisma, TicketStatus } from '@prisma/client'
 import { sendStatusChangeEmail, sendPriorityChangeEmail, sendAssignmentEmail } from '@/lib/email'
@@ -79,7 +81,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (updates.status === 'closed' && current.status !== 'closed') extra.closedAt = new Date()
 
   // Save history in the same transaction as the ticket change.
-  const historyEntries = []
+  const historyEntries: Prisma.TicketHistoryUncheckedCreateWithoutTicketInput[] = []
   for (const [field, newValue] of Object.entries(updates)) {
     const oldValue = current[field as keyof typeof current]
     if (oldValue !== newValue) {
@@ -91,7 +93,11 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       })
     }
   }
-  const ticket = await prisma.ticket.update({
+  const events: WebhookEvent[] = []
+  if (updates.status && updates.status !== current.status) events.push('ticket.status_changed')
+  if (updates.priority && updates.priority !== current.priority) events.push('ticket.priority_changed')
+  if (updates.assignedToId !== undefined && updates.assignedToId !== current.assignedToId) events.push('ticket.assigned')
+  const ticket = await withWebhooks(tx => tx.ticket.update({
     where: { id, ...scope, updatedAt: current.updatedAt },
     data: { ...updates, ...extra, history: { create: historyEntries } },
     include: {
@@ -99,7 +105,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       creator: { select: { id: true, fullName: true, email: true } },
       assignee: { select: { id: true, fullName: true, email: true, aiAgent: { select: { userId: true } } } },
     },
-  }).catch(error => {
+  }), userId, events).catch(error => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null
     throw error
   })
@@ -114,6 +120,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   // Notify creator on priority change
   if (updates.priority && updates.priority !== current.priority) {
     await sendPriorityChangeEmail(ticket.creator.email, { id: ticket.id, title: ticket.title, priority: ticket.priority })
+      .catch(() => console.error('Priority notification failed for ticket', id))
   }
 
   // Notify newly assigned agent/admin

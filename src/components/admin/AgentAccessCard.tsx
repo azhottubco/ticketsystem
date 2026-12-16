@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
+import { AgentWebhookDialog } from './AgentWebhookDialog'
 
 type Agent = {
   userId: string
@@ -72,7 +73,8 @@ export function AgentAccessCard({ agents }: { agents: Agent[] }) {
                   {agent.internalNotes && ' · Internal notes'}
                 </p>
               </div>
-              <div className="flex gap-1">
+              <div className="flex flex-wrap gap-1">
+                {!agent.revokedAt && <AgentWebhookDialog agentId={agent.userId} name={agent.user.fullName ?? 'Agent'} assignedOnly={agent.assignedOnly} />}
                 <Button variant="outline" size="sm" onClick={() => setPending({ agent, revoke: false })}>
                   {agent.revokedAt ? 'Restore access' : 'Replace key'}
                 </Button>
@@ -147,7 +149,7 @@ export function AgentAccessCard({ agents }: { agents: Agent[] }) {
         onOpenChange={open => !open && !busy && setPending(null)}
         title={pending?.revoke ? 'Revoke access?' : 'Issue a new key?'}
         description={pending?.revoke
-          ? `${pending.agent.user.fullName} will lose access immediately. Assignments, comments and history will remain.`
+          ? `${pending.agent.user.fullName} will lose access. Its webhook and delivery log will be removed. Assignments, comments and history will remain.`
           : `This grants ${pending?.agent.user.fullName} access with the same permissions and invalidates any previous key.`}
         confirmLabel={pending?.revoke ? 'Revoke' : 'Issue key'}
         variant={pending?.revoke ? 'destructive' : 'default'}

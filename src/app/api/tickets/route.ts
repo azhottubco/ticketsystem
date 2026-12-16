@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
+import { withWebhooks } from '@/lib/webhooks'
 import { ticketAccess } from '@/lib/ticket-access'
 import { TicketPriority, TicketStatus, type Prisma } from '@prisma/client'
 import { sendNewTicketEmail } from '@/lib/email'
@@ -65,19 +66,20 @@ export async function POST(request: NextRequest) {
   const parsed = createSchema.safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
 
-  const ticket = await prisma.ticket.create({
+  const creatorId = session.user.id!
+  const ticket = await withWebhooks(tx => tx.ticket.create({
     data: {
       title: parsed.data.title,
       description: parsed.data.description,
       priority: parsed.data.priority,
       categoryId: parsed.data.categoryId ?? null,
-      createdById: session.user.id!,
+      createdById: creatorId,
     },
     include: {
       category: true,
       creator: { select: { id: true, fullName: true, email: true } },
     },
-  })
+  }), creatorId, ['ticket.created'])
 
   // Notify all admins
   const admins = await prisma.user.findMany({
@@ -93,7 +95,7 @@ export async function POST(request: NextRequest) {
       creatorName: ticket.creator.fullName,
       creatorEmail: ticket.creator.email,
     }
-  )
+  ).catch(() => console.error('New ticket notification failed for ticket', ticket.id))
 
   return NextResponse.json(ticket, { status: 201 })
 }

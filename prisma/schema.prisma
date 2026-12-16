@@ -54,6 +54,33 @@ model AiAgent {
   internalNotes Boolean   @default(false)
   createdAt     DateTime  @default(now())
   revokedAt     DateTime?
+  webhook       AgentWebhook?
+}
+
+model AgentWebhook {
+  id         String   @id @default(uuid())
+  agentId    String   @unique
+  agent      AiAgent  @relation(fields: [agentId], references: [userId], onDelete: Cascade)
+  url        String
+  events     String[]
+  deliveries WebhookDelivery[]
+}
+
+model WebhookDelivery {
+  id          String       @id @default(uuid())
+  webhookId   String
+  webhook     AgentWebhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  event       String
+  ticketId    String?
+  internal    Boolean      @default(false)
+  state       String       @default("pending")
+  attempts    Int          @default(0)
+  result      String?
+  nextAt      DateTime     @default(now())
+  createdAt   DateTime     @default(now())
+
+  @@index([state, nextAt])
+  @@index([webhookId, createdAt])
 }
 
 model Category {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
+import { withWebhooks } from '@/lib/webhooks'
 import { ticketAccess } from '@/lib/ticket-access'
 import { ticketRecipients } from '@/lib/ticket-recipients'
 import { sendNewCommentEmail } from '@/lib/email'
@@ -45,7 +46,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const result = await prisma.comment.create({
+  const result = await withWebhooks(tx => tx.comment.create({
     data: {
       body, isInternal,
       ticket: { connect: { id, ...scope } },
@@ -59,7 +60,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         assignee: { select: { id: true, email: true, aiAgent: { select: { userId: true } } } },
       } },
     },
-  }).catch(error => {
+  }), userId, ['ticket.commented'], isInternal).catch(error => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null
     throw error
   })

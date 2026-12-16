@@ -1,6 +1,8 @@
 // Run only against a disposable local app and database with outgoing mail disabled.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHmac } from 'node:crypto'
+import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import bcrypt from 'bcryptjs'
 import pg from 'pg'
@@ -78,6 +80,44 @@ test('agent key lifecycle, permissions, assignment and attribution', { skip: !ba
   const writer = await createAgent({ name: 'Writer', canWrite: true })
   const notes = await createAgent({ name: 'Notes', assignedOnly: false, canWrite: true, internalNotes: true })
   const { headers, userId } = writer
+  const hooks = agents + '/webhook'
+  const port = process.env.WEBHOOK_TEST_PORT
+  const requests = []
+  const secrets = {}
+  if (port) {
+    const receiver = createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const timestamp = req.headers['x-ticket-timestamp']
+      const signature = createHmac('sha256', secrets[req.url]).update(timestamp + '.' + body).digest('hex')
+      requests.push({ path: req.url, body, valid: req.headers['x-ticket-signature'] === 'sha256=' + signature })
+      res.writeHead(requests.length === 1 ? 503 : 204).end()
+    })
+    await new Promise(resolve => receiver.listen(Number(port), '127.0.0.1', resolve))
+    t.after(() => receiver.close())
+    const events = ['ticket.created', 'ticket.assigned', 'ticket.commented', 'ticket.status_changed', 'ticket.priority_changed']
+    const save = { action: 'save', agentId: userId, events }
+    await api(customer, hooks, 'POST', { action: 'read', agentId: userId }, 403)
+    await api(headers, hooks, 'POST', { action: 'read', agentId: userId }, 401)
+    for (const url of ['http://receiver.invalid', 'https://127.0.0.1', 'https://localhost']) {
+      await api(admin, hooks, 'POST', { ...save, url }, 400)
+    }
+    for (const agentId of [userId, reader.userId]) {
+      const { secret } = await api(admin, hooks, 'POST', {
+        ...save, agentId, url: 'https://receiver.invalid/' + agentId,
+      })
+      secrets['/' + agentId] = secret
+    }
+    await api(admin, hooks, 'POST', { action: 'test', agentId: userId })
+    await delay(3000)
+    const log = await api(admin, hooks, 'POST', { action: 'read', agentId: userId })
+    assert.equal(log.secret, null)
+    assert.equal(log.hook.deliveries[0].state, 'delivered')
+    assert.equal(log.hook.deliveries[0].attempts, 2)
+    assert.equal(requests[0].body, requests[1].body)
+    await api(customer, 'tickets', 'POST', { title: 'Test example', description: 'Webhook routing test' }, 201)
+    await api({}, 'cron/webhooks', 'GET', undefined, 401)
+  }
   const update = { status: 'in_progress' }
   await api(reader.headers, path, 'PATCH', update, 403)
   await api(reader.headers, comments, 'POST', { body: 'No' }, 403)
@@ -115,11 +155,23 @@ test('agent key lifecycle, permissions, assignment and attribution', { skip: !ba
   }
   const resolved = await api(headers, path, 'PATCH', { status: 'resolved' })
   assert.ok(resolved.resolvedAt)
+  if (port) {
+    await api(admin, path, 'PATCH', { priority: 'high' })
+    await api(admin, path, 'PATCH', { priority: 'high' })
+    await delay(500)
+    assert.ok(requests.every(r => r.valid && !r.body.includes('Public') && !r.body.includes('Private')))
+    const eventsFor = agentId => requests.filter(r => r.path === '/' + agentId).map(r => JSON.parse(r.body).event).sort()
+    assert.deepEqual(eventsFor(userId), ['ticket.assigned', 'ticket.priority_changed', 'webhook.test', 'webhook.test'])
+    assert.deepEqual(eventsFor(reader.userId), [
+      'ticket.assigned', 'ticket.commented', 'ticket.created', 'ticket.priority_changed', 'ticket.status_changed', 'ticket.status_changed',
+    ])
+  }
   await api(admin, 'users/' + userId, 'DELETE', undefined, 403)
   const replacement = await api(admin, agents, 'PATCH', { userId })
   await api({ ...admin, ...headers }, path, 'GET', undefined, 401)
   await api(bearer(replacement.key), path)
   await api(admin, agents, 'DELETE', { userId }, 204)
+  if (port) assert.equal((await db.query('SELECT * FROM "AgentWebhook" WHERE "agentId"=$1', [userId])).rowCount, 0)
   await api(bearer(replacement.key), path, 'GET', undefined, 401)
   assert.equal((await api(customer, comments))[0].authorId, userId)
 })

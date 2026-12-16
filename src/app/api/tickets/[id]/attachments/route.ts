@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
+import { withWebhooks } from '@/lib/webhooks'
 import { ticketRecipients } from '@/lib/ticket-recipients'
 import { put } from '@vercel/blob'
 import { sendAttachmentEmail } from '@/lib/email'
@@ -69,7 +70,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const blob = await put(`tickets/${id}/${Date.now()}-${file.name}`, file, { access: 'public' })
 
-  const attachment = await prisma.ticketAttachment.create({
+  const attachment = await withWebhooks(tx => tx.ticketAttachment.create({
     data: {
       ticketId: id,
       uploadedById: userId,
@@ -79,7 +80,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       mimeType: file.type,
     },
     include: { uploadedBy: { select: { id: true, fullName: true, email: true } } },
-  })
+  }), userId, ['ticket.attachment_added'])
 
   // Notify the other party (skip during initial ticket creation)
   const skipNotify = new URL(request.url).searchParams.get('skipNotify') === '1'
