@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
   }
 
   const users = await prisma.user.findMany({
-    where: whereRole ? { role: { in: whereRole as ('admin' | 'agent' | 'user')[] } } : undefined,
+    where: { aiAgent: null, role: whereRole ? { in: whereRole as ('admin' | 'agent' | 'user')[] } : undefined },
     select: { id: true, email: true, fullName: true, role: true, createdAt: true, updatedAt: true },
     orderBy: { createdAt: 'desc' },
   })

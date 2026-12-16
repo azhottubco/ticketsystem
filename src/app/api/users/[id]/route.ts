@@ -20,6 +20,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   const parsed = updateSchema.safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
 
+  if (await prisma.aiAgent.findUnique({ where: { userId: id }, select: { userId: true } })) {
+    return NextResponse.json({ error: 'Manage AI agents in Settings' }, { status: 403 })
+  }
   const user = await prisma.user.update({
     where: { id },
     data: parsed.data,
@@ -41,6 +44,9 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     return NextResponse.json({ error: 'Cannot delete your own account' }, { status: 400 })
   }
 
+  if (await prisma.aiAgent.findUnique({ where: { userId: id }, select: { userId: true } })) {
+    return NextResponse.json({ error: 'Manage AI agents in Settings' }, { status: 403 })
+  }
   await prisma.user.delete({ where: { id } })
   return new NextResponse(null, { status: 204 })
 }

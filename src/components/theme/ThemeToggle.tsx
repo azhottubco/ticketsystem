@@ -2,10 +2,15 @@
 
 import { Moon, Sun } from 'lucide-react'
 import { useTheme } from 'next-themes'
+import { useSyncExternalStore } from 'react'
+
+const subscribe = () => () => {}
 
 export function ThemeToggle() {
   const { resolvedTheme, setTheme } = useTheme()
-  const isDark = resolvedTheme === 'dark'
+  // Match the server's initial markup until the browser theme is available.
+  const hydrated = useSyncExternalStore(subscribe, () => true, () => false)
+  const isDark = hydrated && resolvedTheme === 'dark'
 
   return (
     <button

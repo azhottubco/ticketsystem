@@ -13,7 +13,7 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
 
   const { id } = await params
 
-  const user = await prisma.user.findUnique({ where: { id } })
+  const user = await prisma.user.findUnique({ where: { id, aiAgent: null } })
   if (!user) return NextResponse.json({ error: 'User not found' }, { status: 404 })
 
   // Mark mustChangePassword so they must go through the setup flow

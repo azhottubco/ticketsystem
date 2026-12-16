@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
+import { ticketAccess } from '@/lib/ticket-access'
+import { Prisma, TicketStatus } from '@prisma/client'
 import { sendStatusChangeEmail, sendPriorityChangeEmail, sendAssignmentEmail } from '@/lib/email'
 import { del } from '@vercel/blob'
 import { z } from 'zod'
@@ -8,28 +10,26 @@ import { z } from 'zod'
 const updateSchema = z.object({
   title: z.string().min(3).max(200).optional(),
   description: z.string().min(10).optional(),
-  status: z.enum(['open', 'in_progress', 'resolved', 'closed']).optional(),
+  status: z.enum(TicketStatus).optional(),
   priority: z.enum(['low', 'medium', 'high', 'critical']).optional(),
   assignedToId: z.string().nullable().optional(),
   categoryId: z.string().nullable().optional(),
 })
+const agentUpdate = z.strictObject({ status: z.enum(TicketStatus) })
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
-  const role = (session.user as { role?: string }).role
-  const userId = session.user.id!
+  const access = await ticketAccess(request)
+  if (access instanceof NextResponse) return access
 
   const ticket = await prisma.ticket.findUnique({
-    where: { id },
+    where: { id, ...access.scope },
     include: {
       category: true,
-      creator: { select: { id: true, fullName: true, email: true, role: true } },
-      assignee: { select: { id: true, fullName: true, email: true, role: true } },
+      creator: { select: { id: true, fullName: true, email: !access.agent, role: true } },
+      assignee: { select: { id: true, fullName: true, email: !access.agent, role: true } },
       history: {
-        include: { changer: { select: { id: true, fullName: true, email: true } } },
+        include: { changer: { select: { id: true, fullName: true, email: !access.agent } } },
         orderBy: { createdAt: 'desc' },
       },
     },
@@ -37,27 +37,19 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
   if (!ticket) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  // Users can only see their own tickets
-  if (role === 'user' && ticket.createdById !== userId) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  }
-
   return NextResponse.json(ticket)
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
-  const role = (session.user as { role?: string }).role
-  const userId = session.user.id!
-
-  const body = await request.json()
-  const parsed = updateSchema.safeParse(body)
+  const access = await ticketAccess(request)
+  if (access instanceof NextResponse) return access
+  const { userId, role, agent, scope } = access
+  const body = await request.json().catch(() => null)
+  const parsed = (agent ? agentUpdate : updateSchema).safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
 
-  const updates = parsed.data
+  const updates: z.infer<typeof updateSchema> = parsed.data
 
   if (updates.priority && role !== 'admin') {
     return NextResponse.json({ error: 'Only admins can change priority' }, { status: 403 })
@@ -69,10 +61,16 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ error: 'Users cannot change status' }, { status: 403 })
   }
 
-  const current = await prisma.ticket.findUnique({ where: { id } })
+  const current = await prisma.ticket.findUnique({ where: { id, ...scope } })
   if (!current) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (role === 'user' && current.createdById !== userId) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (updates.assignedToId) {
+    const assignee = await prisma.user.findUnique({
+      where: { id: updates.assignedToId, role: { in: ['agent', 'admin'] } },
+      select: { aiAgent: { select: { revokedAt: true } } },
+    })
+    if (!assignee || assignee.aiAgent?.revokedAt) {
+      return NextResponse.json({ error: 'Invalid assignee' }, { status: 400 })
+    }
   }
 
   // Auto-set resolved/closed timestamps
@@ -80,23 +78,12 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (updates.status === 'resolved' && current.status !== 'resolved') extra.resolvedAt = new Date()
   if (updates.status === 'closed' && current.status !== 'closed') extra.closedAt = new Date()
 
-  const ticket = await prisma.ticket.update({
-    where: { id },
-    data: { ...updates, ...extra },
-    include: {
-      category: true,
-      creator: { select: { id: true, fullName: true, email: true } },
-      assignee: { select: { id: true, fullName: true, email: true } },
-    },
-  })
-
-  // Write history
+  // Save history in the same transaction as the ticket change.
   const historyEntries = []
   for (const [field, newValue] of Object.entries(updates)) {
     const oldValue = current[field as keyof typeof current]
     if (oldValue !== newValue) {
       historyEntries.push({
-        ticketId: id,
         changedById: userId,
         field,
         oldValue: oldValue != null ? String(oldValue) : null,
@@ -104,13 +91,24 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       })
     }
   }
-  if (historyEntries.length > 0) {
-    await prisma.ticketHistory.createMany({ data: historyEntries })
-  }
+  const ticket = await prisma.ticket.update({
+    where: { id, ...scope, updatedAt: current.updatedAt },
+    data: { ...updates, ...extra, history: { create: historyEntries } },
+    include: {
+      category: true,
+      creator: { select: { id: true, fullName: true, email: true } },
+      assignee: { select: { id: true, fullName: true, email: true, aiAgent: { select: { userId: true } } } },
+    },
+  }).catch(error => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null
+    throw error
+  })
+  if (!ticket) return NextResponse.json({ error: 'Ticket changed. Reload and retry.' }, { status: 409 })
 
   // Notify creator on status change
   if (updates.status && updates.status !== current.status) {
     await sendStatusChangeEmail(ticket.creator.email, { id: ticket.id, title: ticket.title, status: ticket.status })
+      .catch(() => console.error('Status notification failed for ticket', id))
   }
 
   // Notify creator on priority change
@@ -119,7 +117,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   }
 
   // Notify newly assigned agent/admin
-  if (updates.assignedToId && updates.assignedToId !== current.assignedToId && ticket.assignee) {
+  if (updates.assignedToId && updates.assignedToId !== current.assignedToId && ticket.assignee && !ticket.assignee.aiAgent) {
     await sendAssignmentEmail(ticket.assignee.email, {
       id: ticket.id,
       title: ticket.title,
@@ -143,6 +141,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
   }
 
+  if (agent) {
+    const { status, updatedAt, resolvedAt, closedAt } = ticket
+    return NextResponse.json({ id, status, updatedAt, resolvedAt, closedAt })
+  }
   return NextResponse.json(ticket)
 }
 

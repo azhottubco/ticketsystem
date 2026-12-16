@@ -4,6 +4,8 @@ import { prisma } from './lib/prisma'
 import bcrypt from 'bcryptjs'
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
+  secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
+  trustHost: true,
   providers: [
     Credentials({
       credentials: {
@@ -14,7 +16,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (!credentials?.email || !credentials?.password) return null
 
         const user = await prisma.user.findUnique({
-          where: { email: (credentials.email as string).toLowerCase().trim() },
+          where: { email: (credentials.email as string).toLowerCase().trim(), aiAgent: null },
         })
         if (!user) return null
 

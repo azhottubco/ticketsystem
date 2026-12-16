@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { format } from 'date-fns'
-import { Ticket, User, Comment, TicketHistory, TicketAttachment, Category, TicketStatus, TicketPriority } from '@/types'
+import { Ticket, User, Comment, TicketHistory, TicketAttachment, TicketStatus, TicketPriority } from '@/types'
 import { TicketStatusBadge } from './TicketStatusBadge'
 import { TicketPriorityBadge } from './TicketPriorityBadge'
 import { CommentThread } from './CommentThread'
@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { ArrowLeft, Trash2, Clock, Paperclip, FileText, Image, X, Download } from 'lucide-react'
+import { ArrowLeft, Trash2, Clock, Paperclip, FileText, ImageIcon, X, Download } from 'lucide-react'
 import Link from 'next/link'
 
 const MAX_SIZE = 10 * 1024 * 1024
@@ -34,7 +34,7 @@ function formatBytes(bytes: number) {
 
 function AttachmentIcon({ mimeType }: { mimeType: string }) {
   return mimeType.startsWith('image/') ? (
-    <Image className="h-4 w-4 text-blue-500 shrink-0" />
+    <ImageIcon className="h-4 w-4 text-blue-500 shrink-0" />
   ) : (
     <FileText className="h-4 w-4 text-slate-500 shrink-0" />
   )
@@ -44,10 +44,9 @@ interface Props {
   initialTicket: Ticket
   currentUser: User
   agents: Pick<User, 'id' | 'fullName' | 'email'>[]
-  categories: Pick<Category, 'id' | 'name'>[]
 }
 
-export function TicketDetailClient({ initialTicket, currentUser, agents, categories }: Props) {
+export function TicketDetailClient({ initialTicket, currentUser, agents }: Props) {
   const router = useRouter()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [ticket, setTicket] = useState(initialTicket)
@@ -61,19 +60,20 @@ export function TicketDetailClient({ initialTicket, currentUser, agents, categor
   const isAdmin = currentUser.role === 'admin'
   const isStaff = currentUser.role !== 'user'
 
-  useEffect(() => { fetchComments(); fetchAttachments() }, [ticket.id])
-
-  async function fetchComments() {
-    setLoadingComments(true)
-    const res = await fetch(`/api/tickets/${ticket.id}/comments`)
-    if (res.ok) setComments(await res.json())
-    setLoadingComments(false)
-  }
-
-  async function fetchAttachments() {
-    const res = await fetch(`/api/tickets/${ticket.id}/attachments`)
-    if (res.ok) setAttachments(await res.json())
-  }
+  useEffect(() => {
+    let active = true
+    fetch(`/api/tickets/${ticket.id}/comments`)
+      .then(res => res.ok ? res.json() : [])
+      .then(data => {
+        if (!active) return
+        setComments(data)
+        setLoadingComments(false)
+      })
+    fetch(`/api/tickets/${ticket.id}/attachments`)
+      .then(res => res.ok ? res.json() : [])
+      .then(data => { if (active) setAttachments(data) })
+    return () => { active = false }
+  }, [ticket.id])
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -223,7 +223,7 @@ export function TicketDetailClient({ initialTicket, currentUser, agents, categor
               {loadingComments ? (
                 <LoadingSpinner className="h-20" />
               ) : (
-                <CommentThread comments={comments} currentUserId={currentUser.id} isStaff={isStaff} />
+                <CommentThread comments={comments} currentUserId={currentUser.id} />
               )}
               <Separator className="my-4" />
               <CommentForm

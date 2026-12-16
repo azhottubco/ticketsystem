@@ -51,12 +51,7 @@ export function SettingsPageClient({ initialCategories }: { initialCategories: C
   }
 
   return (
-    <div className="max-w-lg space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Settings</h1>
-        <p className="text-sm text-slate-500 mt-1">Manage ticket categories and system configuration.</p>
-      </div>
-
+    <>
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Ticket Categories</CardTitle>
@@ -100,6 +95,6 @@ export function SettingsPageClient({ initialCategories }: { initialCategories: C
         onConfirm={handleDelete}
         loading={deleting}
       />
-    </div>
+    </>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,39 +9,42 @@ import { Card, CardContent } from '@/components/ui/card'
 import { TicketTable } from './TicketTable'
 import { EmptyState } from '@/components/shared/EmptyState'
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner'
-import { Ticket, Category, UserRole } from '@/types'
+import { Ticket, UserRole } from '@/types'
 import { Plus, Ticket as TicketIcon } from 'lucide-react'
 
 interface Props {
   userRole: UserRole
-  categories: Pick<Category, 'id' | 'name'>[]
 }
 
-export function TicketsPageClient({ userRole, categories }: Props) {
+export function TicketsPageClient({ userRole }: Props) {
   const [tickets, setTickets] = useState<Ticket[]>([])
   const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
+  const [loadedQuery, setLoadedQuery] = useState('')
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('all')
   const [priority, setPriority] = useState('all')
   const isStaff = userRole !== 'user'
 
-  const fetchTickets = useCallback(async () => {
-    setLoading(true)
-    const params = new URLSearchParams({ page: String(page), limit: '25' })
-    if (search) params.set('search', search)
-    if (status !== 'all') params.set('status', status)
-    if (priority !== 'all') params.set('priority', priority)
+  const params = new URLSearchParams({ page: String(page), limit: '25' })
+  if (search) params.set('search', search)
+  if (status !== 'all') params.set('status', status)
+  if (priority !== 'all') params.set('priority', priority)
+  const query = params.toString()
+  const loading = loadedQuery !== query
 
-    const res = await fetch(`/api/tickets?${params}`)
-    const json = await res.json()
-    setTickets(json.data || [])
-    setTotal(json.count || 0)
-    setLoading(false)
-  }, [page, search, status, priority])
-
-  useEffect(() => { fetchTickets() }, [fetchTickets])
+  useEffect(() => {
+    let active = true
+    fetch(`/api/tickets?${query}`)
+      .then(res => res.json())
+      .then(json => {
+        if (!active) return
+        setTickets(json.data || [])
+        setTotal(json.count || 0)
+        setLoadedQuery(query)
+      })
+    return () => { active = false }
+  }, [query])
 
   // Debounce search
   const [searchInput, setSearchInput] = useState('')

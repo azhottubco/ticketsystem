@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
+import { ticketRecipients } from '@/lib/ticket-recipients'
 import { put } from '@vercel/blob'
 import { sendAttachmentEmail } from '@/lib/email'
 
@@ -50,7 +51,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       createdById: true,
       title: true,
       creator: { select: { id: true, email: true } },
-      assignee: { select: { id: true, email: true } },
+      assignee: { select: { id: true, email: true, aiAgent: { select: { userId: true } } } },
     },
   })
   if (!ticket) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -84,23 +85,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const skipNotify = new URL(request.url).searchParams.get('skipNotify') === '1'
   if (!skipNotify) {
     const isStaff = role === 'admin' || role === 'agent'
-    const recipients = new Set<string>()
-    if (isStaff) {
-      if (ticket.creator.email && ticket.creator.id !== userId) recipients.add(ticket.creator.email)
-    } else {
-      if (ticket.assignee?.email && ticket.assignee.id !== userId) {
-        recipients.add(ticket.assignee.email)
-      } else {
-        const staff = await prisma.user.findMany({
-          where: { role: { in: ['admin', 'agent'] } },
-          select: { email: true },
-        })
-        staff.forEach(s => recipients.add(s.email))
-      }
-    }
-    if (recipients.size > 0) {
+    const recipients = await ticketRecipients(ticket, userId, isStaff)
+    if (recipients.length > 0) {
       await sendAttachmentEmail(
-        Array.from(recipients),
+        recipients,
         { id, title: ticket.title },
         attachment.uploadedBy.fullName || attachment.uploadedBy.email,
         file.name

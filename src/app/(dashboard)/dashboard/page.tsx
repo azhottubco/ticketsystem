@@ -1,4 +1,5 @@
 import { auth } from '@/auth'
+import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
@@ -10,7 +11,8 @@ import { format } from 'date-fns'
 
 export default async function DashboardPage() {
   const session = await auth()
-  const userId = session?.user?.id!
+  const userId = session?.user?.id
+  if (!userId) redirect('/login')
   const role = (session?.user as { role?: string })?.role || 'user'
   const isStaff = role !== 'user'
 

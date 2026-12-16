@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Card, CardContent } from '@/components/ui/card'
-import { Paperclip, X, FileText, Image } from 'lucide-react'
+import { Paperclip, X, FileText, ImageIcon } from 'lucide-react'
 import { Category } from '@/types'
 
 const schema = z.object({
@@ -39,7 +39,7 @@ function formatBytes(bytes: number) {
 
 function FileIcon({ mimeType }: { mimeType: string }) {
   return mimeType.startsWith('image/') ? (
-    <Image className="h-4 w-4 text-blue-500" />
+    <ImageIcon className="h-4 w-4 text-blue-500" />
   ) : (
     <FileText className="h-4 w-4 text-slate-500" />
   )

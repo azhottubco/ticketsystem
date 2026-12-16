@@ -1,0 +1,125 @@
+// Run only against a disposable local app and database with outgoing mail disabled.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import bcrypt from 'bcryptjs'
+import pg from 'pg'
+
+const base = process.env.AGENT_TEST_URL
+
+test('agent key lifecycle, permissions, assignment and attribution', { skip: !base }, async t => {
+  const url = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL
+  for (const endpoint of [base, url]) {
+    assert.ok(['localhost', '127.0.0.1'].includes(new URL(endpoint).hostname))
+  }
+  const db = new pg.Pool({ connectionString: url })
+  const id = randomUUID()
+  const password = randomUUID()
+  const adminId = 'admin-' + id
+  const customerId = 'user-' + id
+  const agentIds = []
+  t.after(async () => {
+    try {
+      await db.query('DELETE FROM "Ticket" WHERE "createdById"=$1', [customerId])
+      await db.query('DELETE FROM "AiAgent" WHERE "userId"=ANY($1)', [agentIds])
+      await db.query('DELETE FROM "User" WHERE id=ANY($1)', [[adminId, customerId, ...agentIds]])
+    } finally {
+      await db.end()
+    }
+  })
+
+  async function login(userId, role) {
+    const email = userId + '@example.invalid'
+    await db.query('INSERT INTO "User" (id,email,password,role,"updatedAt") VALUES ($1,$2,$3,$4,now())',
+      [userId, email, await bcrypt.hash(password, 4), role])
+    const csrf = await fetch(base + '/api/auth/csrf')
+    function cookies(response) {
+      const jar = new Map()
+      for (const cookie of response.headers.getSetCookie()) {
+        jar.set(cookie.split('=')[0], cookie.split(';')[0])
+      }
+      return [...jar.values()].join('; ')
+    }
+    const { csrfToken } = await csrf.json()
+    const result = await fetch(base + '/api/auth/callback/credentials', {
+      method: 'POST', redirect: 'manual', headers: { cookie: cookies(csrf) },
+      body: new URLSearchParams({ csrfToken, email, password }),
+    })
+    assert.ok(cookies(result).includes('session-token='))
+    return { cookie: cookies(result) }
+  }
+
+  async function api(headers, path, method = 'GET', body, expected = 200) {
+    const response = await fetch(base + '/api/' + path, {
+      method, headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, expected, method + ' ' + path + ' returned ' + response.status)
+    if (expected === 204) return
+    return response.json()
+  }
+  const bearer = key => ({ Authorization: 'Bearer ' + key })
+  const admin = await login(adminId, 'admin')
+  const customer = await login(customerId, 'user')
+  const agents = 'admin/agents'
+  async function createAgent(options) {
+    const result = await api(admin, agents, 'POST', options, 201)
+    agentIds.push(result.userId)
+    return { userId: result.userId, headers: bearer(result.key) }
+  }
+
+  await db.query('INSERT INTO "Ticket" (id,title,description,"createdById","updatedAt") VALUES ($1,$2,$3,$4,now())',
+    [id, 'Example ' + id, 'Test ticket', customerId])
+  const path = 'tickets/' + id
+  const comments = path + '/comments'
+  await api({}, 'tickets', 'GET', undefined, 401)
+  await api(customer, agents, 'POST', { name: 'Denied' }, 403)
+  const reader = await createAgent({ name: 'Reader', assignedOnly: false })
+  const writer = await createAgent({ name: 'Writer', canWrite: true })
+  const notes = await createAgent({ name: 'Notes', assignedOnly: false, canWrite: true, internalNotes: true })
+  const { headers, userId } = writer
+  const update = { status: 'in_progress' }
+  await api(reader.headers, path, 'PATCH', update, 403)
+  await api(reader.headers, comments, 'POST', { body: 'No' }, 403)
+  await api(headers, path, 'GET', undefined, 404)
+  await api(headers, path, 'PATCH', update, 404)
+  await api(headers, comments, 'GET', undefined, 404)
+  await api(headers, comments, 'POST', { body: 'No' }, 404)
+  assert.equal((await api(headers, 'tickets')).count, 0)
+  await api(admin, path, 'PATCH', { assignedToId: userId })
+  const list = await api(headers, 'tickets?status=open&search=' + id)
+  assert.equal(list.count, 1)
+  assert.equal(list.data[0].id, id)
+  assert.ok(!('email' in list.data[0].creator))
+  await api(headers, 'tickets?limit=-1', 'GET', undefined, 400)
+  await api(headers, path, 'PATCH', { ...update, title: 'Unauthorized' }, 400)
+  await api(headers, path, 'PATCH', { status: 'invalid' }, 400)
+  await api(headers, path, 'DELETE', undefined, 401)
+  await api(headers, 'tickets', 'POST', {}, 401)
+  await api(headers, agents, 'POST', { name: 'Denied' }, 401)
+  await api(headers, path + '/attachments', 'GET', undefined, 401)
+  await api(headers, path, 'PATCH', update)
+  const ticket = await api(reader.headers, path)
+  assert.equal(ticket.status, 'in_progress')
+  assert.equal(ticket.history.find(h => h.field === 'status').changedById, userId)
+  await api(headers, comments, 'POST', { body: '  ' }, 400)
+  await api(headers, comments, 'POST', { body: 'Private', isInternal: true }, 403)
+  await api(headers, comments, 'POST', { body: 'Fake', authorId: adminId }, 400)
+  const reply = await api(headers, comments, 'POST', { body: 'Public' }, 201)
+  assert.equal(reply.author.fullName, 'Writer (AI)')
+  assert.equal(reply.authorId, userId)
+  await api(notes.headers, comments, 'POST', { body: 'Private', isInternal: true }, 201)
+  assert.equal((await api(notes.headers, comments)).length, 2)
+  for (const client of [headers, customer, reader.headers]) {
+    assert.deepEqual((await api(client, comments)).map(c => c.body), ['Public'])
+  }
+  const resolved = await api(headers, path, 'PATCH', { status: 'resolved' })
+  assert.ok(resolved.resolvedAt)
+  await api(admin, 'users/' + userId, 'DELETE', undefined, 403)
+  const replacement = await api(admin, agents, 'PATCH', { userId })
+  await api({ ...admin, ...headers }, path, 'GET', undefined, 401)
+  await api(bearer(replacement.key), path)
+  await api(admin, agents, 'DELETE', { userId }, 204)
+  await api(bearer(replacement.key), path, 'GET', undefined, 401)
+  assert.equal((await api(customer, comments))[0].authorId, userId)
+})

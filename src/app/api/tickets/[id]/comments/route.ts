@@ -1,115 +1,75 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/auth'
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
+import { ticketAccess } from '@/lib/ticket-access'
+import { ticketRecipients } from '@/lib/ticket-recipients'
 import { sendNewCommentEmail } from '@/lib/email'
 import { z } from 'zod'
 
-const schema = z.object({
-  body: z.string().min(1).max(5000),
+const schema = z.strictObject({
+  body: z.string().trim().min(1).max(5000),
   isInternal: z.boolean().default(false),
 })
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const access = await ticketAccess(request)
+  if (access instanceof NextResponse) return access
 
-  const role = (session.user as { role?: string }).role
-  const userId = session.user.id!
-  const isStaff = role === 'admin' || role === 'agent'
-
-  const where: Record<string, unknown> = { ticketId: id }
-  if (!isStaff) where.isInternal = false
-
-  // Users can only see comments on their own tickets
-  if (!isStaff) {
-    const ticket = await prisma.ticket.findUnique({ where: { id }, select: { createdById: true } })
-    if (!ticket || ticket.createdById !== userId) {
-      return NextResponse.json({ error: 'Not found' }, { status: 404 })
-    }
-  }
-
-  const comments = await prisma.comment.findMany({
-    where,
-    include: {
-      author: { select: { id: true, fullName: true, email: true, role: true } },
+  const ticket = await prisma.ticket.findUnique({
+    where: { id, ...access.scope },
+    select: {
+      comments: {
+        where: access.internalNotes ? {} : { isInternal: false },
+        include: {
+          author: { select: { id: true, fullName: true, email: !access.agent, role: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      },
     },
-    orderBy: { createdAt: 'asc' },
   })
-
-  return NextResponse.json(comments)
+  if (!ticket) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  return NextResponse.json(ticket.comments)
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const access = await ticketAccess(request)
+  if (access instanceof NextResponse) return access
+  const { userId, role, scope, agent } = access
 
-  const role = (session.user as { role?: string }).role
-  const userId = session.user.id!
-  const isStaff = role === 'admin' || role === 'agent'
-
-  const body = await request.json()
-  const parsed = schema.safeParse(body)
+  const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
-
-  if (parsed.data.isInternal && !isStaff) {
+  const { body, isInternal } = parsed.data
+  if (isInternal && !access.internalNotes) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  // Verify ticket access
-  const ticket = await prisma.ticket.findUnique({
-    where: { id },
-    include: {
-      creator: { select: { id: true, email: true } },
-      assignee: { select: { id: true, email: true } },
-    },
-  })
-  if (!ticket) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (!isStaff && ticket.createdById !== userId) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-
-  const comment = await prisma.comment.create({
+  const result = await prisma.comment.create({
     data: {
-      body: parsed.data.body,
-      isInternal: parsed.data.isInternal,
-      ticketId: id,
-      authorId: userId,
+      body, isInternal,
+      ticket: { connect: { id, ...scope } },
+      author: { connect: { id: userId } },
     },
     include: {
-      author: { select: { id: true, fullName: true, email: true, role: true } },
+      author: { select: { id: true, fullName: true, email: !agent, role: true } },
+      ticket: { select: {
+        id: true, title: true,
+        creator: { select: { id: true, email: true } },
+        assignee: { select: { id: true, email: true, aiAgent: { select: { userId: true } } } },
+      } },
     },
+  }).catch(error => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null
+    throw error
   })
+  if (!result) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  // Notify on public comments only
-  if (!parsed.data.isInternal) {
-    const recipients = new Set<string>()
-
-    if (isStaff) {
-      // Staff commented → notify the ticket submitter
-      if (ticket.creator.email && ticket.creator.id !== userId) recipients.add(ticket.creator.email)
-    } else {
-      // Submitter commented → notify the assignee, or all admins/agents if unassigned
-      if (ticket.assignee?.email && ticket.assignee.id !== userId) {
-        recipients.add(ticket.assignee.email)
-      } else {
-        const staff = await prisma.user.findMany({
-          where: { role: { in: ['admin', 'agent'] } },
-          select: { email: true },
-        })
-        staff.forEach(s => recipients.add(s.email))
-      }
-    }
-
-    if (recipients.size > 0) {
-      await sendNewCommentEmail(
-        Array.from(recipients),
-        { id: ticket.id, title: ticket.title },
-        comment.author.fullName || comment.author.email
-      )
-    }
+  const { ticket, ...comment } = result
+  if (!isInternal) {
+    const recipients = await ticketRecipients(ticket, userId, role === 'admin' || role === 'agent')
+    await sendNewCommentEmail(recipients, ticket, comment.author.fullName || comment.author.email || 'Support')
+      .catch(() => console.error('Comment notification failed for ticket', id))
   }
-
   return NextResponse.json(comment, { status: 201 })
 }

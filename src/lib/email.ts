@@ -1,16 +1,16 @@
 import nodemailer from 'nodemailer'
 
 const transport = nodemailer.createTransport({
-  host: 'smtp.zoho.com',
-  port: 465,
-  secure: true,
+  host: process.env.SMTP_HOST ?? 'mail1.soaklysoft.com',
+  port: Number(process.env.SMTP_PORT ?? 465),
+  secure: process.env.SMTP_SECURE !== 'false',
   auth: {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASSWORD,
   },
 })
 
-const FROM = process.env.SMTP_FROM ?? process.env.SMTP_USER ?? 'noreply@engrainai.com'
+const FROM = process.env.SMTP_FROM ?? process.env.SMTP_USER ?? 'support@azhottubco.org'
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME ?? 'Engrain AI Support'
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000'
 

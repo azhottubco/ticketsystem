@@ -7,7 +7,8 @@ import { TicketDetailClient } from '@/components/tickets/TicketDetailClient'
 export default async function TicketDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const session = await auth()
-  const userId = session?.user?.id!
+  const userId = session?.user?.id
+  if (!userId) notFound()
   const role = (session?.user as { role?: string })?.role || 'user'
 
   const ticket = await prisma.ticket.findUnique({
@@ -29,12 +30,14 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
   let agents: { id: string; fullName: string | null; email: string }[] = []
   if (role === 'admin') {
     agents = await prisma.user.findMany({
-      where: { role: { in: ['admin', 'agent'] } },
+      where: {
+        role: { in: ['admin', 'agent'] },
+        OR: [{ aiAgent: null }, { aiAgent: { revokedAt: null } }, { id: ticket.assignedToId ?? '' }],
+      },
       select: { id: true, fullName: true, email: true },
     })
   }
 
-  const categories = await prisma.category.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } })
   const currentUser = await prisma.user.findUnique({
     where: { id: userId },
     select: { id: true, email: true, fullName: true, role: true, createdAt: true, updatedAt: true },
@@ -50,7 +53,6 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
       initialTicket={serializedTicket}
       currentUser={serializedUser}
       agents={agents}
-      categories={categories}
     />
   )
 }

@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'This reset link has expired. Please request a new one.' }, { status: 400 })
   }
 
-  const user = await prisma.user.findFirst({ where: { email: { equals: record.email, mode: 'insensitive' } } })
+  const user = await prisma.user.findFirst({ where: { email: { equals: record.email, mode: 'insensitive' }, aiAgent: null } })
   if (!user) {
     return NextResponse.json({ error: 'Invalid or expired reset link.' }, { status: 400 })
   }

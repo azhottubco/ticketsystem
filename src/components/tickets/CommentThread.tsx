@@ -5,10 +5,9 @@ import { Lock } from 'lucide-react'
 interface Props {
   comments: Comment[]
   currentUserId: string
-  isStaff: boolean
 }
 
-export function CommentThread({ comments, currentUserId, isStaff }: Props) {
+export function CommentThread({ comments, currentUserId }: Props) {
   if (comments.length === 0) {
     return <p className="text-sm text-slate-400 py-2">No replies yet.</p>
   }

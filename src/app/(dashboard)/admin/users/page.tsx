@@ -4,6 +4,7 @@ import { UsersPageClient } from '@/components/admin/UsersPageClient'
 
 export default async function UsersPage() {
   const raw = await prisma.user.findMany({
+    where: { aiAgent: null },
     select: { id: true, email: true, fullName: true, role: true, createdAt: true, updatedAt: true },
     orderBy: { fullName: 'asc' },
   })

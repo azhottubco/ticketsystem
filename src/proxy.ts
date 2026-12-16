@@ -10,6 +10,7 @@ export default auth((request) => {
   // Skip API and static paths
   if (
     pathname.startsWith('/api') ||
+    pathname === '/agent-openapi.yaml' ||
     pathname.startsWith('/_next') ||
     pathname === '/favicon.ico'
   ) {

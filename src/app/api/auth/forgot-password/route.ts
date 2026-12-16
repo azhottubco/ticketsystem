@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Always return success to prevent email enumeration
-  const user = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })
+  const user = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' }, aiAgent: null } })
   if (user) {
     // Invalidate any existing tokens for this email
     await prisma.passwordResetToken.deleteMany({ where: { email: user.email } })

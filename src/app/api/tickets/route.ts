@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/prisma'
+import { ticketAccess } from '@/lib/ticket-access'
+import { TicketPriority, TicketStatus, type Prisma } from '@prisma/client'
 import { sendNewTicketEmail } from '@/lib/email'
 import { z } from 'zod'
 
@@ -11,22 +13,23 @@ const createSchema = z.object({
   categoryId: z.string().nullable().optional(),
 })
 
-export async function GET(request: NextRequest) {
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+const filters = z.object({
+  status: z.enum(TicketStatus).optional(),
+  priority: z.enum(TicketPriority).optional(),
+  search: z.string().optional(),
+  page: z.coerce.number().int().positive().max(1_000_000).default(1),
+  limit: z.coerce.number().int().positive().max(100).default(25),
+})
 
-  const userId = session.user.id!
-  const role = (session.user as { role?: string }).role
-  const { searchParams } = new URL(request.url)
-  const status = searchParams.get('status')
-  const priority = searchParams.get('priority')
-  const search = searchParams.get('search')
-  const page = parseInt(searchParams.get('page') || '1')
-  const limit = parseInt(searchParams.get('limit') || '25')
+export async function GET(request: NextRequest) {
+  const access = await ticketAccess(request)
+  if (access instanceof NextResponse) return access
+  const parsed = filters.safeParse(Object.fromEntries(request.nextUrl.searchParams))
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
+  const { status, priority, search, page, limit } = parsed.data
   const skip = (page - 1) * limit
 
-  const where: Record<string, unknown> = {}
-  if (role === 'user') where.createdById = userId
+  const where: Prisma.TicketWhereInput = { ...access.scope }
   if (status) where.status = status
   if (priority) where.priority = priority
   if (search) {
@@ -41,10 +44,10 @@ export async function GET(request: NextRequest) {
       where,
       include: {
         category: true,
-        creator: { select: { id: true, fullName: true, email: true } },
-        assignee: { select: { id: true, fullName: true, email: true } },
+        creator: { select: { id: true, fullName: true, email: !access.agent } },
+        assignee: { select: { id: true, fullName: true, email: !access.agent } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip,
       take: limit,
     }),

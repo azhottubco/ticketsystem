@@ -41,6 +41,19 @@ model User {
   comments            Comment[]
   history             TicketHistory[]
   uploadedAttachments TicketAttachment[] @relation("AttachmentUploader")
+  aiAgent             AiAgent?
+}
+
+// Keep the user for assignments, comments and history after the key is revoked.
+model AiAgent {
+  userId        String    @id
+  user          User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  keyHash       String?   @unique
+  assignedOnly  Boolean   @default(true)
+  canWrite      Boolean   @default(false)
+  internalNotes Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
 }
 
 model Category {
