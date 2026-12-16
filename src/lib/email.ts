@@ -14,6 +14,10 @@ const FROM = process.env.SMTP_FROM ?? process.env.SMTP_USER ?? 'support@azhottub
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME ?? 'Engrain AI Support'
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000'
 
+function escapeHtml(text: string) {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
 function wrap(content: string): string {
   return `<!DOCTYPE html>
 <html>
@@ -59,7 +63,7 @@ export async function sendNewTicketEmail(
     <h2 style="margin:0 0 16px;font-size:18px;color:#0f172a;">New Support Ticket Submitted</h2>
     <p>A new ticket has been submitted and requires attention.</p>
     <table style="margin:16px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:16px;width:100%;box-sizing:border-box;">
-      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${ticket.title}</a></td></tr>
+      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${escapeHtml(ticket.title)}</a></td></tr>
       <tr><td style="padding:4px 0;color:#64748b;">Priority:</td><td style="text-transform:capitalize;">${ticket.priority}</td></tr>
       <tr><td style="padding:4px 0;color:#64748b;">Submitted by:</td><td>${ticket.creatorName || ticket.creatorEmail}</td></tr>
     </table>
@@ -84,7 +88,7 @@ export async function sendStatusChangeEmail(
     <h2 style="margin:0 0 16px;font-size:18px;color:#0f172a;">Ticket Status Updated</h2>
     <p>The status of your support ticket has been updated.</p>
     <table style="margin:16px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:16px;width:100%;box-sizing:border-box;">
-      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${ticket.title}</a></td></tr>
+      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${escapeHtml(ticket.title)}</a></td></tr>
       <tr><td style="padding:4px 0;color:#64748b;">New Status:</td><td style="font-weight:bold;">${label}</td></tr>
     </table>
     <p><a href="${APP_URL}/tickets/${ticket.id}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">View Ticket</a></p>
@@ -103,7 +107,7 @@ export async function sendNewCommentEmail(
     <h2 style="margin:0 0 16px;font-size:18px;color:#0f172a;">New Comment on Your Ticket</h2>
     <p><strong>${commenterName}</strong> added a comment on your support ticket.</p>
     <table style="margin:16px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:16px;width:100%;box-sizing:border-box;">
-      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${ticket.title}</a></td></tr>
+      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${escapeHtml(ticket.title)}</a></td></tr>
     </table>
     <p><a href="${APP_URL}/tickets/${ticket.id}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">View Comment</a></p>
   `)
@@ -122,8 +126,8 @@ export async function sendAttachmentEmail(
     <h2 style="margin:0 0 16px;font-size:18px;color:#0f172a;">New Attachment on Your Ticket</h2>
     <p><strong>${uploaderName}</strong> added an attachment to your support ticket.</p>
     <table style="margin:16px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:16px;width:100%;box-sizing:border-box;">
-      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${ticket.title}</a></td></tr>
-      <tr><td style="padding:4px 0;color:#64748b;">File:</td><td>${filename}</td></tr>
+      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${escapeHtml(ticket.title)}</a></td></tr>
+      <tr><td style="padding:4px 0;color:#64748b;">File:</td><td>${escapeHtml(filename)}</td></tr>
     </table>
     <p><a href="${APP_URL}/tickets/${ticket.id}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">View Ticket</a></p>
   `)
@@ -143,7 +147,7 @@ export async function sendPriorityChangeEmail(
     <h2 style="margin:0 0 16px;font-size:18px;color:#0f172a;">Ticket Priority Updated</h2>
     <p>The priority of your support ticket has been updated.</p>
     <table style="margin:16px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:16px;width:100%;box-sizing:border-box;">
-      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${ticket.title}</a></td></tr>
+      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${escapeHtml(ticket.title)}</a></td></tr>
       <tr><td style="padding:4px 0;color:#64748b;">New Priority:</td><td style="font-weight:bold;">${label}</td></tr>
     </table>
     <p><a href="${APP_URL}/tickets/${ticket.id}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:bold;">View Ticket</a></p>
@@ -171,7 +175,7 @@ export async function sendAssignmentEmail(
     <h2 style="margin:0 0 16px;font-size:18px;color:#0f172a;">Ticket Assigned to You</h2>
     <p>A support ticket has been assigned to you.</p>
     <table style="margin:16px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:16px;width:100%;box-sizing:border-box;">
-      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${ticket.title}</a></td></tr>
+      <tr><td style="padding:4px 0;color:#64748b;width:120px;">Ticket:</td><td><a href="${APP_URL}/tickets/${ticket.id}" style="color:#2563eb;">${escapeHtml(ticket.title)}</a></td></tr>
       <tr><td style="padding:4px 0;color:#64748b;">Priority:</td><td style="text-transform:capitalize;">${ticket.priority}</td></tr>
       <tr><td style="padding:4px 0;color:#64748b;">Submitted by:</td><td>${ticket.creatorName || ticket.creatorEmail}</td></tr>
     </table>

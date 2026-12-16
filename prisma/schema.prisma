@@ -41,6 +41,7 @@ model User {
   comments            Comment[]
   history             TicketHistory[]
   uploadedAttachments TicketAttachment[] @relation("AttachmentUploader")
+  uploadParts         UploadPart[]
   aiAgent             AiAgent?
 }
 
@@ -51,6 +52,9 @@ model AiAgent {
   keyHash       String?   @unique
   assignedOnly  Boolean   @default(true)
   canWrite      Boolean   @default(false)
+  canCreate     Boolean   @default(false)
+  canUpload     Boolean   @default(false)
+  canDownload   Boolean   @default(false)
   internalNotes Boolean   @default(false)
   createdAt     DateTime  @default(now())
   revokedAt     DateTime?
@@ -115,6 +119,14 @@ model Ticket {
   comments    Comment[]
   history     TicketHistory[]
   attachments TicketAttachment[]
+  uploadParts UploadPart[]
+  emailImport EmailImport?
+}
+
+model EmailImport {
+  key      String @id
+  ticketId String @unique
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
 }
 
 model Comment {
@@ -136,10 +148,35 @@ model TicketAttachment {
   uploadedById String
   uploadedBy   User     @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: Cascade)
   filename     String
-  url          String
+  url          String?  // Legacy public Blob URL only
+  content      AttachmentContent?
   size         Int
   mimeType     String
   createdAt    DateTime @default(now())
+}
+
+model AttachmentContent {
+  attachmentId String @id
+  attachment TicketAttachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  ticketId String
+  digest String
+  data Bytes
+
+  @@unique([ticketId, digest])
+}
+
+model UploadPart {
+  ticketId String
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  digest String
+  part Int
+  data Bytes
+  createdAt DateTime @default(now())
+
+  @@id([ticketId, userId, digest, part])
+  @@index([createdAt])
 }
 
 model PasswordResetToken {

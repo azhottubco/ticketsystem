@@ -1,101 +1,131 @@
+import { createHash } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/auth'
+import { Prisma } from '@prisma/client'
+import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { withWebhooks } from '@/lib/webhooks'
+import { ticketAccess } from '@/lib/ticket-access'
 import { ticketRecipients } from '@/lib/ticket-recipients'
-import { put } from '@vercel/blob'
+import { allowedTypes, maxBytes, partBytes } from '@/lib/attachments'
 import { sendAttachmentEmail } from '@/lib/email'
 
-const MAX_SIZE = 10 * 1024 * 1024 // 10 MB
-const ALLOWED_TYPES = [
-  'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'text/plain',
-]
+const metadata = {
+  id: true, filename: true, size: true, mimeType: true, createdAt: true,
+  ticketId: true, uploadedById: true,
+  uploadedBy: { select: { id: true, fullName: true } },
+} as const
+
+function link<T extends { id: string; ticketId: string }>(file: T) {
+  return { ...file, url: `/api/tickets/${file.ticketId}/attachments/${file.id}` }
+}
+
+function error(message: string, status = 400) {
+  return NextResponse.json({ error: message }, { status })
+}
+
+const chunk = z.object({
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  parts: z.coerce.number().int().min(2).max(Math.ceil(maxBytes / partBytes)),
+  part: z.string().regex(/^[0-3]$/).transform(Number),
+})
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
-  const role = (session.user as { role?: string }).role
-  const userId = session.user.id!
-
-  const ticket = await prisma.ticket.findUnique({ where: { id }, select: { createdById: true } })
-  if (!ticket) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (role === 'user' && ticket.createdById !== userId) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  }
-
-  const attachments = await prisma.ticketAttachment.findMany({
-    where: { ticketId: id },
-    include: { uploadedBy: { select: { id: true, fullName: true, email: true } } },
-    orderBy: { createdAt: 'asc' },
+  const access = await ticketAccess(request, 'listFiles')
+  if (access instanceof NextResponse) return access
+  const ticket = await prisma.ticket.findUnique({
+    where: { id, ...access.scope },
+    select: { attachments: { select: metadata, orderBy: { createdAt: 'asc' } } },
   })
-
-  return NextResponse.json(attachments)
+  if (!ticket) return error('Not found', 404)
+  return NextResponse.json(ticket.attachments.map(link), { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
-  const role = (session.user as { role?: string }).role
-  const userId = session.user.id!
-
+  const access = await ticketAccess(request, 'canUpload')
+  if (access instanceof NextResponse) return access
+  const { userId, scope, role } = access
   const ticket = await prisma.ticket.findUnique({
-    where: { id },
+    where: { id, ...scope },
     select: {
-      createdById: true,
       title: true,
       creator: { select: { id: true, email: true } },
       assignee: { select: { id: true, email: true, aiAgent: { select: { userId: true } } } },
     },
   })
-  if (!ticket) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (role === 'user' && ticket.createdById !== userId) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!ticket) return error('Not found', 404)
+  if (Number(request.headers.get('content-length')) > maxBytes + 65536) return error('File too large', 413)
+  const form = await request.formData().catch(() => null)
+  const file = form?.get('file')
+  if (!form || !(file instanceof File) || form.getAll('file').length !== 1 || !file.size) {
+    return error('Expected a single non-empty multipart file')
   }
+  if (file.size > maxBytes) return error('File exceeds 10 MB limit', 413)
+  if (!allowedTypes.includes(file.type)) return error('File type not allowed', 415)
+  const filename = file.name.trim()
+  if (!filename || filename.length > 255 || /[<>/\\\p{Cc}]/u.test(filename)) return error('Invalid filename')
 
-  const formData = await request.formData()
-  const file = formData.get('file') as File | null
-  if (!file) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
-  if (file.size > MAX_SIZE) return NextResponse.json({ error: 'File exceeds 10 MB limit' }, { status: 400 })
-  if (!ALLOWED_TYPES.includes(file.type)) {
-    return NextResponse.json({ error: 'File type not allowed' }, { status: 400 })
+  let bytes = Buffer.from(await file.arrayBuffer())
+  const parsed = ['digest', 'part', 'parts'].some(k => form.has(k))
+    ? chunk.safeParse(Object.fromEntries(form)) : null
+  if (parsed && !parsed.success) return error('Invalid upload part metadata')
+  const partInfo = parsed?.data
+  if (partInfo) {
+    const { digest, part, parts } = partInfo
+    const last = part === parts - 1
+    if (part >= parts || (!last && bytes.length !== partBytes) || bytes.length > partBytes ||
+        part * partBytes + bytes.length > maxBytes) return error('Invalid part size or index')
+    const scopeKey = { userId, ticketId: id, digest }
+    if (!last) {
+      const key = { ...scopeKey, part }
+      await prisma.uploadPart.upsert({
+        where: { ticketId_userId_digest_part: key },
+        create: { ...key, data: bytes }, update: { data: bytes, createdAt: new Date() }, select: { part: true },
+      })
+      return NextResponse.json({ part }, { status: 202 })
+    }
+    const earlier = await prisma.uploadPart.findMany({
+      where: { ...scopeKey, part: { lt: part } }, orderBy: { part: 'asc' }, select: { data: true },
+    })
+    if (earlier.length !== part) return error('Missing earlier parts. Retry from part zero.', 409)
+    bytes = Buffer.concat([...earlier.map(p => p.data), bytes])
   }
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  if (partInfo && digest !== partInfo.digest) return error('File checksum mismatch')
 
-  const blob = await put(`tickets/${id}/${Date.now()}-${file.name}`, file, { access: 'public' })
-
+  // The unique constraint also handles two agents importing the same bytes concurrently.
   const attachment = await withWebhooks(tx => tx.ticketAttachment.create({
     data: {
-      ticketId: id,
-      uploadedById: userId,
-      filename: file.name,
-      url: blob.url,
-      size: file.size,
-      mimeType: file.type,
+      ticket: { connect: { id, ...scope } },
+      uploadedBy: { connect: { id: userId } },
+      filename, size: bytes.length, mimeType: file.type,
+      content: { create: { ticketId: id, digest, data: bytes } },
     },
-    include: { uploadedBy: { select: { id: true, fullName: true, email: true } } },
-  }), userId, ['ticket.attachment_added'])
+    select: metadata,
+  }), userId, ['ticket.attachment_added']).catch(async cause => {
+    if (cause instanceof Prisma.PrismaClientKnownRequestError) {
+      if (cause.code === 'P2025') return error('Not found', 404)
+      if (cause.code === 'P2002') {
+        const existing = await prisma.ticketAttachment.findFirst({
+          where: { ticketId: id, ticket: scope, content: { digest } }, select: metadata,
+        })
+        if (existing) return NextResponse.json({ ...link(existing), duplicate: true })
+        return error('Retry upload', 409)
+      }
+    }
+    throw cause
+  })
+  if (partInfo) await prisma.uploadPart.deleteMany({ where: { ticketId: id, userId, digest } })
+  if (attachment instanceof NextResponse) return attachment
 
-  // Notify the other party (skip during initial ticket creation)
-  const skipNotify = new URL(request.url).searchParams.get('skipNotify') === '1'
-  if (!skipNotify) {
-    const isStaff = role === 'admin' || role === 'agent'
-    const recipients = await ticketRecipients(ticket, userId, isStaff)
-    if (recipients.length > 0) {
-      await sendAttachmentEmail(
-        recipients,
-        { id, title: ticket.title },
-        attachment.uploadedBy.fullName || attachment.uploadedBy.email,
-        file.name
-      )
+  if (request.nextUrl.searchParams.get('skipNotify') !== '1') {
+    const recipients = await ticketRecipients(ticket, userId, role === 'admin' || role === 'agent')
+    if (recipients.length) {
+      await sendAttachmentEmail(recipients, { id, title: ticket.title },
+        attachment.uploadedBy.fullName || 'Support', filename)
+        .catch(() => console.error('Attachment notification failed for ticket', id))
     }
   }
-
-  return NextResponse.json(attachment, { status: 201 })
+  return NextResponse.json(link(attachment), { status: 201 })
 }

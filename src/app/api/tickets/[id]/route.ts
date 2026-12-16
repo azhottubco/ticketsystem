@@ -112,13 +112,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (!ticket) return NextResponse.json({ error: 'Ticket changed. Reload and retry.' }, { status: 409 })
 
   // Notify creator on status change
-  if (updates.status && updates.status !== current.status) {
+  if (updates.status && updates.status !== current.status && !ticket.creator.email.endsWith('@agents.invalid')) {
     await sendStatusChangeEmail(ticket.creator.email, { id: ticket.id, title: ticket.title, status: ticket.status })
       .catch(() => console.error('Status notification failed for ticket', id))
   }
 
   // Notify creator on priority change
-  if (updates.priority && updates.priority !== current.priority) {
+  if (updates.priority && updates.priority !== current.priority && !ticket.creator.email.endsWith('@agents.invalid')) {
     await sendPriorityChangeEmail(ticket.creator.email, { id: ticket.id, title: ticket.title, priority: ticket.priority })
       .catch(() => console.error('Priority notification failed for ticket', id))
   }
@@ -143,8 +143,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       select: { id: true, url: true },
     })
     if (attachments.length > 0) {
-      await Promise.all(attachments.map(a => del(a.url)))
-      await prisma.ticketAttachment.deleteMany({ where: { ticketId: id } })
+      await Promise.all(attachments.map(a => a.url && del(a.url)))
+      await prisma.ticketAttachment.deleteMany({ where: { id: { in: attachments.map(a => a.id) } } })
     }
   }
 

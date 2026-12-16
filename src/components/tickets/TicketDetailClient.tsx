@@ -18,13 +18,7 @@ import { Separator } from '@/components/ui/separator'
 import { ArrowLeft, Trash2, Clock, Paperclip, FileText, ImageIcon, X, Download } from 'lucide-react'
 import Link from 'next/link'
 
-const MAX_SIZE = 10 * 1024 * 1024
-const ALLOWED_TYPES = [
-  'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-  'application/pdf', 'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'text/plain',
-]
+import { uploadAttachment, maxBytes as MAX_SIZE, allowedTypes as ALLOWED_TYPES } from '@/lib/attachments'
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -83,18 +77,17 @@ export function TicketDetailClient({ initialTicket, currentUser, agents }: Props
     if (file.size > MAX_SIZE) { toast.error('File exceeds 10 MB limit'); return }
 
     setUploadingFile(true)
-    const fd = new FormData()
-    fd.append('file', file)
-    const res = await fetch(`/api/tickets/${ticket.id}/attachments`, { method: 'POST', body: fd })
-    if (res.ok) {
+    try {
+      const res = await uploadAttachment(`/api/tickets/${ticket.id}/attachments`, file)
       const attachment = await res.json()
-      setAttachments(prev => [...prev, attachment])
-      toast.success('Attachment uploaded')
-    } else {
-      const err = await res.json()
-      toast.error(err.error || 'Upload failed')
+      if (!res.ok) return toast.error(attachment.error || 'Upload failed')
+      setAttachments(prev => prev.some(a => a.id === attachment.id) ? prev : [...prev, attachment])
+      toast.success(attachment.duplicate ? 'File already attached' : 'Attachment uploaded')
+    } catch {
+      toast.error('Upload failed')
+    } finally {
+      setUploadingFile(false)
     }
-    setUploadingFile(false)
   }
 
   async function handleDeleteAttachment(attachmentId: string) {

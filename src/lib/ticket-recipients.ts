@@ -5,7 +5,7 @@ type Participants = { creator: Contact; assignee: (Contact & { aiAgent: { userId
 
 // AI identities have no mailbox. Route customer updates to human staff instead.
 export async function ticketRecipients(ticket: Participants, userId: string, isStaff: boolean) {
-  if (isStaff) return ticket.creator.id !== userId ? [ticket.creator.email] : []
+  if (isStaff) return ticket.creator.id !== userId && !ticket.creator.email.endsWith('@agents.invalid') ? [ticket.creator.email] : []
   if (ticket.assignee && !ticket.assignee.aiAgent && ticket.assignee.id !== userId) {
     return [ticket.assignee.email]
   }

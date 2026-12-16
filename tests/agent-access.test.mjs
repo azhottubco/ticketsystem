@@ -1,6 +1,6 @@
 // Run only against a disposable local app and database with outgoing mail disabled.
 import assert from 'node:assert/strict'
-import { randomUUID, createHmac } from 'node:crypto'
+import { randomUUID, createHmac, createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -135,9 +135,9 @@ test('agent key lifecycle, permissions, assignment and attribution', { skip: !ba
   await api(headers, path, 'PATCH', { ...update, title: 'Unauthorized' }, 400)
   await api(headers, path, 'PATCH', { status: 'invalid' }, 400)
   await api(headers, path, 'DELETE', undefined, 401)
-  await api(headers, 'tickets', 'POST', {}, 401)
+  await api(headers, 'tickets', 'POST', {}, 403)
   await api(headers, agents, 'POST', { name: 'Denied' }, 401)
-  await api(headers, path + '/attachments', 'GET', undefined, 401)
+  await api(headers, path + '/attachments', 'GET', undefined, 403)
   await api(headers, path, 'PATCH', update)
   const ticket = await api(reader.headers, path)
   assert.equal(ticket.status, 'in_progress')
@@ -170,6 +170,55 @@ test('agent key lifecycle, permissions, assignment and attribution', { skip: !ba
   const replacement = await api(admin, agents, 'PATCH', { userId })
   await api({ ...admin, ...headers }, path, 'GET', undefined, 401)
   await api(bearer(replacement.key), path)
+  const intake = bearer(replacement.key)
+  const grants = { userId, canWrite: true, canCreate: true, canUpload: true, canDownload: false }
+  await api(customer, agents, 'PUT', grants, 403)
+  await api(admin, agents, 'PUT', grants, 204)
+  const message = { title: 'From the mailbox', description: 'Incoming email with attachments' }
+  const once = { ...intake, 'Idempotency-Key': id }
+  const imported = await api(once, 'tickets', 'POST', message, 201)
+  assert.equal(imported.createdById, userId)
+  assert.equal(imported.assignedToId, userId)
+  assert.equal((await api(once, 'tickets', 'POST', message)).id, imported.id)
+  const files = 'tickets/' + imported.id + '/attachments'
+  async function upload(data, expected, fields = {}, auth = intake, type = 'text/plain') {
+    const form = new FormData()
+    form.set('file', new Blob([data], { type }), 'mail.txt')
+    for (const [key, value] of Object.entries(fields)) form.set(key, String(value))
+    const response = await fetch(base + '/api/' + files, { method: 'POST', headers: auth, body: form })
+    assert.equal(response.status, expected, 'Attachment request expected ' + expected + ', got ' + response.status)
+    return response.json()
+  }
+  await upload('example', 403, {}, reader.headers)
+  await upload('example', 404, {}, customer)
+  await upload('example', 415, {}, intake, 'text/html')
+  const first = await upload('example', 201)
+  assert.equal(first.uploadedById, userId)
+  assert.equal(first.url, '/api/' + files + '/' + first.id)
+  assert.equal((await upload('example', 200)).id, first.id)
+  assert.equal((await api(intake, files)).length, 1)
+  const download = (headers, file = first) => fetch(base + file.url, { headers })
+  assert.equal((await download(intake)).status, 403)
+  assert.equal((await download(customer)).status, 404)
+  assert.equal((await download({})).status, 401)
+  assert.equal(await (await download(admin)).text(), 'example')
+  await api(admin, agents, 'PUT', { ...grants, canDownload: true }, 204)
+  const data = randomBytes(10 * 1024 * 1024)
+  const digest = createHash('sha256').update(data).digest('hex')
+  const step = 3 * 1024 * 1024
+  let large
+  for (let part = 0; part < 4; part++) {
+    large = await upload(data.subarray(part * step, (part + 1) * step), part === 3 ? 201 : 202,
+      { digest, parts: 4, part })
+  }
+  const result = await download(intake, large)
+  assert.equal(result.status, 200)
+  assert.equal(createHash('sha256').update(new Uint8Array(await result.arrayBuffer())).digest('hex'), digest)
+  await api(admin, 'tickets/' + imported.id, 'PATCH', { assignedToId: null })
+  assert.equal((await download(intake)).status, 404)
+  await upload('another', 404)
+  await api(admin, 'tickets/' + imported.id, 'PATCH', { status: 'closed' })
+  assert.equal((await download(admin)).status, 404)
   await api(admin, agents, 'DELETE', { userId }, 204)
   if (port) assert.equal((await db.query('SELECT * FROM "AgentWebhook" WHERE "agentId"=$1', [userId])).rowCount, 0)
   await api(bearer(replacement.key), path, 'GET', undefined, 401)

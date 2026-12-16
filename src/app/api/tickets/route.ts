@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/auth'
+import { createHash } from 'node:crypto'
 import { prisma } from '@/lib/prisma'
 import { withWebhooks } from '@/lib/webhooks'
 import { ticketAccess } from '@/lib/ticket-access'
-import { TicketPriority, TicketStatus, type Prisma } from '@prisma/client'
+import { TicketPriority, TicketStatus, Prisma } from '@prisma/client'
 import { sendNewTicketEmail } from '@/lib/email'
 import { z } from 'zod'
 
@@ -59,14 +59,15 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await auth()
-  if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const access = await ticketAccess(request, 'canCreate')
+  if (access instanceof NextResponse) return access
+  const { userId: creatorId, agent, scope } = access
 
-  const body = await request.json()
-  const parsed = createSchema.safeParse(body)
+  const body = await request.json().catch(() => null)
+  const parsed = (agent ? createSchema.strict() : createSchema).safeParse(body)
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
-
-  const creatorId = session.user.id!
+  const messageId = agent && request.headers.get('idempotency-key')?.trim()
+  const key = messageId ? createHash('sha256').update(JSON.stringify([creatorId, messageId])).digest('hex') : null
   const ticket = await withWebhooks(tx => tx.ticket.create({
     data: {
       title: parsed.data.title,
@@ -74,12 +75,23 @@ export async function POST(request: NextRequest) {
       priority: parsed.data.priority,
       categoryId: parsed.data.categoryId ?? null,
       createdById: creatorId,
+      assignedToId: agent?.assignedOnly ? creatorId : null,
+      ...(key && { emailImport: { create: { key } } }),
     },
     include: {
       category: true,
       creator: { select: { id: true, fullName: true, email: true } },
     },
-  }), creatorId, ['ticket.created'])
+  }), creatorId, agent?.assignedOnly ? ['ticket.created', 'ticket.assigned'] : ['ticket.created'])
+    .catch(async error => {
+      if (key && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const existing = await prisma.ticket.findFirst({ where: { emailImport: { key }, ...scope } })
+        return existing ? NextResponse.json(existing) :
+          NextResponse.json({ error: 'Previously imported ticket is inaccessible' }, { status: 409 })
+      }
+      throw error
+    })
+  if (ticket instanceof NextResponse) return ticket
 
   // Notify all admins
   const admins = await prisma.user.findMany({
@@ -97,5 +109,9 @@ export async function POST(request: NextRequest) {
     }
   ).catch(() => console.error('New ticket notification failed for ticket', ticket.id))
 
+  if (agent) {
+    const { creator, ...data } = ticket
+    return NextResponse.json({ ...data, creator: { id: creator.id, fullName: creator.fullName } }, { status: 201 })
+  }
   return NextResponse.json(ticket, { status: 201 })
 }

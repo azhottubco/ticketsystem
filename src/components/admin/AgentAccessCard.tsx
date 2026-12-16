@@ -16,19 +16,42 @@ type Agent = {
   userId: string
   user: { fullName: string | null }
   canWrite: boolean
+  canCreate: boolean
+  canUpload: boolean
+  canDownload: boolean
   assignedOnly: boolean
   internalNotes: boolean
   revokedAt: Date | null
 }
 
+function Permissions({ agent }: { agent?: Agent }) {
+  const [write, setWrite] = useState(agent?.canWrite ?? false)
+  return (
+    <fieldset className="space-y-3">
+      <Label><input type="checkbox" name="write" checked={write} onChange={e => setWrite(e.target.checked)} /> Allow status changes and comments</Label>
+      <div className={write ? 'pl-5 space-y-3' : 'pl-5 space-y-3 opacity-60'}>
+        <Label><input type="checkbox" name="create" disabled={!write} defaultChecked={agent?.canCreate} /> Create tickets</Label>
+        <Label><input type="checkbox" name="upload" disabled={!write} defaultChecked={agent?.canUpload} /> Upload and list attachments</Label>
+      </div>
+      <Label><input type="checkbox" name="download" defaultChecked={agent?.canDownload} /> Download and list attachments</Label>
+      <p className="text-xs text-muted-foreground">Resolving or closing a ticket deletes its attachments.</p>
+    </fieldset>
+  )
+}
+
+function permissions(form: FormData) {
+  return { canWrite: form.has('write'), canCreate: form.has('create'), canUpload: form.has('upload'), canDownload: form.has('download') }
+}
+
 export function AgentAccessCard({ agents }: { agents: Agent[] }) {
   const router = useRouter()
   const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<Agent | null>(null)
   const [pending, setPending] = useState<{ agent: Agent; revoke: boolean } | null>(null)
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
 
-  async function changeKey(method: 'POST' | 'PATCH' | 'DELETE', data: object) {
+  async function changeKey(method: 'POST' | 'PATCH' | 'DELETE' | 'PUT', data: object) {
     setBusy(true)
     try {
       const res = await fetch('/api/admin/agents', {
@@ -40,7 +63,9 @@ export function AgentAccessCard({ agents }: { agents: Agent[] }) {
         return
       }
       if (method === 'DELETE') toast.success('Key revoked')
+      else if (method === 'PUT') toast.success('Permissions updated')
       else setSecret((await res.json()).key)
+      setEditing(null)
       setCreating(false)
       setPending(null)
       router.refresh()
@@ -71,9 +96,13 @@ export function AgentAccessCard({ agents }: { agents: Agent[] }) {
                   {agent.revokedAt && <strong className="text-destructive">Revoked · </strong>}
                   {agent.assignedOnly ? 'Assigned tickets' : 'All tickets'} · {agent.canWrite ? 'Read and write' : 'Read only'}
                   {agent.internalNotes && ' · Internal notes'}
+                  {agent.canCreate && ' · Create tickets'}
+                  {agent.canUpload && ' · Upload'}
+                  {agent.canDownload && ' · Download'}
                 </p>
               </div>
               <div className="flex flex-wrap gap-1">
+                {!agent.revokedAt && <Button variant="outline" size="sm" onClick={() => setEditing(agent)}>Permissions</Button>}
                 {!agent.revokedAt && <AgentWebhookDialog agentId={agent.userId} name={agent.user.fullName ?? 'Agent'} assignedOnly={agent.assignedOnly} />}
                 <Button variant="outline" size="sm" onClick={() => setPending({ agent, revoke: false })}>
                   {agent.revokedAt ? 'Restore access' : 'Replace key'}
@@ -88,6 +117,22 @@ export function AgentAccessCard({ agents }: { agents: Agent[] }) {
         </div>
       </CardContent>
 
+      <Dialog open={!!editing} onOpenChange={open => !busy && !open && setEditing(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Permissions for {editing?.user.fullName}</DialogTitle>
+            <DialogDescription>Changes apply immediately to the existing key and its current ticket scope.</DialogDescription>
+          </DialogHeader>
+          {editing && <form className="space-y-5" onSubmit={e => {
+            e.preventDefault()
+            changeKey('PUT', { userId: editing.userId, ...permissions(new FormData(e.currentTarget)) })
+          }}>
+            <Permissions agent={editing} />
+            <DialogFooter><Button disabled={busy}>Save permissions</Button></DialogFooter>
+          </form>}
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={creating} onOpenChange={open => !busy && setCreating(open)}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
@@ -98,7 +143,7 @@ export function AgentAccessCard({ agents }: { agents: Agent[] }) {
             event.preventDefault()
             const form = new FormData(event.currentTarget)
             changeKey('POST', {
-              name: form.get('name'), canWrite: form.has('write'),
+              name: form.get('name'), ...permissions(form),
               assignedOnly: !form.has('all'), internalNotes: form.has('notes'),
             })
           }}>
@@ -109,9 +154,9 @@ export function AgentAccessCard({ agents }: { agents: Agent[] }) {
             <div className="space-y-3">
               <Label><input type="checkbox" name="all" /> Access all tickets, including unassigned tickets</Label>
               <Label><input type="checkbox" name="notes" /> Include internal notes</Label>
-              <Label><input type="checkbox" name="write" /> Allow status changes and comments</Label>
+              <Permissions />
               <p className="text-xs text-muted-foreground">
-                Public comments and status changes notify the requester. Resolving or closing a ticket deletes its attachments.
+                Public comments and status changes notify the requester.
               </p>
             </div>
             <DialogFooter>

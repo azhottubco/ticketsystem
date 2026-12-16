@@ -10,6 +10,7 @@ export default async function SettingsPage() {
       select: {
         userId: true, user: { select: { fullName: true } },
         canWrite: true, assignedOnly: true, internalNotes: true, revokedAt: true,
+        canCreate: true, canUpload: true, canDownload: true,
       },
       orderBy: { createdAt: 'desc' },
     }),

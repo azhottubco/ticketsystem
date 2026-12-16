@@ -23,13 +23,7 @@ const schema = z.object({
 })
 type FormData = z.infer<typeof schema>
 
-const MAX_SIZE = 10 * 1024 * 1024
-const ALLOWED_TYPES = [
-  'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-  'application/pdf', 'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'text/plain',
-]
+import { uploadAttachment, maxBytes as MAX_SIZE, allowedTypes as ALLOWED_TYPES } from '@/lib/attachments'
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -95,10 +89,8 @@ export function NewTicketForm({ categories }: { categories: Pick<Category, 'id' 
     if (files.length > 0) {
       let failed = 0
       await Promise.all(files.map(async (file) => {
-        const fd = new FormData()
-        fd.append('file', file)
-        const r = await fetch(`/api/tickets/${ticket.id}/attachments?skipNotify=1`, { method: 'POST', body: fd })
-        if (!r.ok) failed++
+        const r = await uploadAttachment(`/api/tickets/${ticket.id}/attachments?skipNotify=1`, file).catch(() => null)
+        if (!r?.ok) failed++
       }))
       if (failed > 0) toast.warning(`${failed} attachment(s) failed to upload`)
     }

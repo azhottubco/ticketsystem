@@ -8,7 +8,7 @@ export function hashAgentKey(key: string) {
 }
 
 // Only call this on endpoints explicitly available to AI agents.
-export async function ticketAccess(request: Request) {
+export async function ticketAccess(request: Request, permission?: 'canCreate' | 'canUpload' | 'canDownload' | 'listFiles') {
   const authorization = request.headers.get('authorization')
   const unauthorized = () => NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
@@ -18,11 +18,15 @@ export async function ticketAccess(request: Request) {
     if (!key) return unauthorized()
     const agent = await prisma.aiAgent.findUnique({
       where: { keyHash: hashAgentKey(key), revokedAt: null, user: { role: 'agent' } },
-      select: { userId: true, assignedOnly: true, canWrite: true, internalNotes: true },
+      select: {
+        userId: true, assignedOnly: true, canWrite: true, internalNotes: true,
+        canCreate: true, canUpload: true, canDownload: true,
+      },
     })
     if (!agent) return unauthorized()
-    if (request.method !== 'GET' && request.method !== 'HEAD' && !agent.canWrite) {
-      return NextResponse.json({ error: 'Read-only key' }, { status: 403 })
+    const allowed = permission === 'listFiles' ? agent.canUpload || agent.canDownload : !permission || agent[permission]
+    if (!allowed || (!['GET', 'HEAD'].includes(request.method) && !agent.canWrite)) {
+      return NextResponse.json({ error: 'Key lacks permission for this operation' }, { status: 403 })
     }
     return {
       userId: agent.userId, role: 'agent', agent,
